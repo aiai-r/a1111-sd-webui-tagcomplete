@@ -14,13 +14,25 @@ import gradio as gr
 import yaml
 from fastapi import FastAPI
 from fastapi.responses import FileResponse, JSONResponse, Response
-from modules import hashes, script_callbacks, sd_hijack, sd_models, shared
+from modules import hashes, script_callbacks, sd_models, shared
 from pydantic import BaseModel
 
-from scripts.model_keyword_support import (get_lora_simple_hash,
-                                           load_hash_cache, update_hash_cache,
-                                           write_model_keyword_path)
-from scripts.shared_paths import *
+try:
+    from scripts.model_keyword_support import (get_lora_simple_hash,
+                                               load_hash_cache, update_hash_cache,
+                                               write_model_keyword_path)
+    from scripts.shared_paths import *
+except ModuleNotFoundError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from model_keyword_support import (get_lora_simple_hash,
+                                       load_hash_cache, update_hash_cache,
+                                       write_model_keyword_path)
+    from shared_paths import *
+
+try:
+    from modules import sd_hijack
+except (ImportError, ModuleNotFoundError):
+    sd_hijack = None
 
 try:
     try:
@@ -151,17 +163,21 @@ def parse_umi_format(umi_tags, data):
         count += 1
 
 
-def parse_dynamic_prompt_format(yaml_wildcards, data, path):
+def parse_dynamic_prompt_format(yaml_wildcards, data, path, root):
     # Recurse subkeys, delete those without string lists as values
     def recurse_dict(d: dict):
         for key, value in d.copy().items():
             if isinstance(value, dict):
                 recurse_dict(value)
-            elif not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
+            elif (not isinstance(value, str) and  # a string value is treated as a list of one item
+                    not (isinstance(value, list) and all(isinstance(v, str) for v in value))):
                 del d[key]
 
     try:
         recurse_dict(data)
+        # prepend folder parts
+        for part in reversed(path.relative_to(root).parent.parts):
+            data = {part: data}
         # Add to yaml_wildcards
         yaml_wildcards[path.name] = data
     except:
@@ -172,14 +188,14 @@ def get_yaml_wildcards():
     """Returns a list of all tags found in extension YAML files found under a Tags: key."""
     yaml_files = []
     for path in WILDCARD_EXT_PATHS:
-        yaml_files.extend(p for p in path.rglob("*.yml") if p.is_file())
-        yaml_files.extend(p for p in path.rglob("*.yaml") if p.is_file())
+        yaml_files.extend((p, path) for p in path.rglob("*.yml") if p.is_file())
+        yaml_files.extend((p, path) for p in path.rglob("*.yaml") if p.is_file())
 
     yaml_wildcards = {}
 
     umi_tags = {} # { tag: count }
 
-    for path in yaml_files:
+    for path, root in yaml_files:
         try:
             with open(path, encoding="utf8") as file:
                 data = yaml.safe_load(file)
@@ -187,7 +203,7 @@ def get_yaml_wildcards():
                     if (is_umi_format(data)):
                         parse_umi_format(umi_tags, data)
                     else:
-                        parse_dynamic_prompt_format(yaml_wildcards, data, path)
+                        parse_dynamic_prompt_format(yaml_wildcards, data, path, root)
                 else:
                     print('No data found in ' + path.name)
         except (yaml.YAMLError, UnicodeDecodeError, AttributeError, TypeError) as e:
@@ -437,7 +453,6 @@ def update_json_files(*args, **kwargs):
     json_files = files
     json_files_withnone = ["None"] + files
 
-
 # Write the tag base path to a fixed location temporary file
 # to enable the javascript side to find our files regardless of extension folder name
 if not STATIC_TEMP_PATH.exists():
@@ -624,6 +639,8 @@ def on_ui_settings():
         "tac_modelKeywordCompletion": shared.OptionInfo("Never", "Try to add known trigger words for LORA/LyCO models", gr.Dropdown, lambda: {"choices": ["Never","Only user list","Always"]}).info("Will use & prefer the native activation keywords settable in the extra networks UI. Other functionality requires the <a href=\"https://github.com/mix1009/model-keyword\" target=\"_blank\">model-keyword</a> extension to be installed, but will work with it disabled.").needs_restart(),
         "tac_modelKeywordLocation": shared.OptionInfo("Start of prompt", "Where to insert the trigger keyword", gr.Dropdown, lambda: {"choices": ["Start of prompt","End of prompt","Before LORA/LyCO"]}).info("Only relevant if the above option is enabled"),
         "tac_wildcardCompletionMode": shared.OptionInfo("To next folder level", "How to complete nested wildcard paths", gr.Dropdown, lambda: {"choices": ["To next folder level","To first difference","Always fully"]}).info("e.g. \"hair/colours/light/...\""),
+        "tac_artistAtTrigger": shared.OptionInfo(False, "Show Artist tags when typing '@'").info("Filters completions to Artist tags from the loaded tag set."),
+        "tac_artistInsertAt": shared.OptionInfo(False, "Automatically add '@' before Artist tags when inserting").info("Works with all Artist tags. For example, this is the recommended prompt format for Anima models."),
         # Alias settings
         "tac_alias.searchByAlias": shared.OptionInfo(True, "Search by alias"),
         "tac_alias.onlyShowAlias": shared.OptionInfo(False, "Only show alias"),
