@@ -430,6 +430,21 @@ const NORMAL_TAG_REGEX = /[^\s,|<>\[\]:]+_\([^\s,|<>\[\]:]*\)?|[^\s,|<>():\[\]]+
 const RUBY_TAG_REGEX = /[\w\d<][\w\d' \-?!/$%]{2,}>?/g;
 const TAG_REGEX = () => { return new RegExp(`${POINTY_REGEX.source}|${COMPLETED_WILDCARD_REGEX.source.replaceAll("__", escapeRegExp(TAC_CFG.wcWrap))}|${STYLE_VAR_REGEX.source}|${NORMAL_TAG_REGEX.source}`, "g"); }
 
+function isInsideWildcardBraces(text, pos) {
+    let closedBraces = 0;
+    for (let i = Math.min(pos, text.length) - 1; i >= 0; i--) {
+        if (text[i] === "\n") return false;
+        if (text[i] === "}") {
+            closedBraces++;
+        } else if (text[i] === "{" && closedBraces === 0) {
+            return true;
+        } else if (text[i] === "{") {
+            closedBraces--;
+        }
+    }
+    return false;
+}
+
 // On click, insert the tag into the prompt textbox with respect to the cursor position
 async function insertTextAtCursor(textArea, result, tagword, tabCompletedWithoutChoice = false) {
     let text = result.text;
@@ -559,7 +574,8 @@ async function insertTextAtCursor(textArea, result, tagword, tabCompletedWithout
     var optionalSeparator = "";
     let extraNetworkTypes = [ResultType.hypernetwork, ResultType.lora];
     let noCommaTypes = [ResultType.wildcardFile, ResultType.yamlWildcard, ResultType.umiWildcard].concat(extraNetworkTypes);
-    if (!noCommaTypes.includes(tagType)) {
+    const insideWildcardBraces = isInsideWildcardBraces(prompt, cursorPos);
+    if (!insideWildcardBraces && !noCommaTypes.includes(tagType)) {
         // Append comma if enabled and not already present
         const afterPart = surrounding.substring(matchIndex + replaceTarget.length);
         let beforeComma = afterPart.length > 0 && (afterPart[0] === "," || afterPart[0] === ":");
@@ -571,7 +587,7 @@ async function insertTextAtCursor(textArea, result, tagword, tabCompletedWithout
         // If at end of prompt and enabled, override the normal setting if not already added
         if (!TAC_CFG.appendSpace && TAC_CFG.alwaysSpaceAtEnd)
             optionalSeparator += (surrounding.length === (matchIndex + replaceTarget.length)) ? " " : "";
-    } else if (extraNetworkTypes.includes(tagType)) {
+    } else if (!insideWildcardBraces && extraNetworkTypes.includes(tagType)) {
         // Use the dedicated separator for extra networks if it's defined, otherwise fall back to space
         optionalSeparator = TAC_CFG.extraNetworksSeparator || " ";
     }
